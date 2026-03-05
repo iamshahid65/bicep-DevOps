@@ -1,0 +1,165 @@
+trigger:
+  - main
+
+pr:
+  - main
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  location: 'uaenorth'
+  resourceGroup: 'myproject-rg'
+  subscriptionId: '$(AZURE_SUBSCRIPTION_ID)'
+
+stages:
+  - stage: Validate
+    displayName: 'Validate Bicep Templates'
+    jobs:
+      - job: ValidateBicep
+        displayName: 'Validate Bicep'
+        steps:
+          - checkout: self
+          
+          - task: UseDotNet@2
+            inputs:
+              version: '6.x'
+            displayName: 'Use .NET 6'
+
+          - task: AzureCLI@2
+            inputs:
+              azureSubscription: '$(AZURE_SUBSCRIPTION_ID)'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              inlineScript: |
+                az bicep build --file main.bicep
+            displayName: 'Build Bicep Templates'
+
+  - stage: DeployToDev
+    displayName: 'Deploy to Dev'
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/develop'))
+    jobs:
+      - deployment: DeployDev
+        displayName: 'Deploy Dev Environment'
+        environment: 'dev'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+
+                - task: AzureCLI@2
+                  inputs:
+                    azureSubscription: '$(AZURE_SUBSCRIPTION_ID)'
+                    scriptType: 'bash'
+                    scriptLocation: 'inlineScript'
+                    inlineScript: |
+                      az group create \
+                        --name $(resourceGroup)-dev \
+                        --location $(location)
+                      
+                      az deployment group create \
+                        --resource-group $(resourceGroup)-dev \
+                        --template-file main.bicep \
+                        --parameters parameters/dev-environment.bicepparam
+                  displayName: 'Deploy using Dev Parameters'
+
+  - stage: DeployToStaging
+    displayName: 'Deploy to Staging'
+    dependsOn: []
+    jobs:
+      - job: SelectDeployment
+        displayName: 'Select Deployment Configuration'
+        steps:
+          - bash: |
+              echo "Available deployment configurations:"
+              echo "1. vnet-and-appservice - RG + VNet + App Services"
+              echo "2. complete-deployment - All resources"
+              echo "3. minimal-deployment - RG + VNet only"
+              echo "4. vm-deployment - RG + VNet + VMs"
+            displayName: 'Show Available Configurations'
+
+      - deployment: DeployStaging
+        displayName: 'Deploy Staging'
+        environment: 'staging'
+        dependsOn: SelectDeployment
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+
+                - task: AzureCLI@2
+                  inputs:
+                    azureSubscription: '$(AZURE_SUBSCRIPTION_ID)'
+                    scriptType: 'bash'
+                    scriptLocation: 'inlineScript'
+                    inlineScript: |
+                      az group create \
+                        --name $(resourceGroup)-staging \
+                        --location $(location)
+                      
+                      # Using vnet-and-appservice as default for staging
+                      az deployment group create \
+                        --resource-group $(resourceGroup)-staging \
+                        --template-file main.bicep \
+                        --parameters parameters/vnet-and-appservice.bicepparam
+                  displayName: 'Deploy using Staging Parameters (RG + VNet + App Services)'
+
+  - stage: DeployToProduction
+    displayName: 'Deploy to Production'
+    dependsOn: DeployToStaging
+    condition: succeeded()
+    jobs:
+      - deployment: ApproveDeploy
+        displayName: 'Approve Production Deployment'
+        environment: 'production'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+
+                - task: AzureCLI@2
+                  inputs:
+                    azureSubscription: '$(AZURE_SUBSCRIPTION_ID)'
+                    scriptType: 'bash'
+                    scriptLocation: 'inlineScript'
+                    inlineScript: |
+                      az group create \
+                        --name $(resourceGroup)-prod \
+                        --location $(location)
+                      
+                      # Using complete-deployment for production
+                      az deployment group create \
+                        --resource-group $(resourceGroup)-prod \
+                        --template-file main.bicep \
+                        --parameters parameters/complete-deployment.bicepparam
+                  displayName: 'Deploy All Resources to Production'
+
+  - stage: DeployCustom
+    displayName: 'Deploy Custom Configuration'
+    dependsOn: []
+    jobs:
+      - job: CustomDeploy
+        displayName: 'Custom Deployment with Parameter Override'
+        steps:
+          - checkout: self
+
+          - task: AzureCLI@2
+            inputs:
+              azureSubscription: '$(AZURE_SUBSCRIPTION_ID)'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              inlineScript: |
+                az group create \
+                  --name myproject-custom \
+                  --location $(location)
+                
+                # Example: Create RG, VNet, and 2 App Services
+                az deployment group create \
+                  --resource-group myproject-custom \
+                  --template-file main.bicep \
+                  --parameters parameters/vnet-and-appservice.bicepparam \
+                  --parameters projectName='CustomProject' environment='custom'
+            displayName: 'Deploy Custom Configuration'
